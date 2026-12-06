@@ -3,6 +3,9 @@ import {isIP} from 'node:net'
 const MIN_PORT = 1
 const MAX_PORT = 65_535
 const MAX_TIMEOUT_SECONDS = 600
+// This keeps the compact QR within 80 terminal columns even with a 63-character tunnel hostname label.
+const MAX_URL_SUFFIX_LENGTH = 400
+const SUFFIX_ORIGIN = 'https://example.invalid'
 
 export const HELP = `port2qr — expose a local web server through a temporary HTTPS URL
 
@@ -13,12 +16,14 @@ Usage:
 
 Examples:
   port2qr 3000
+  port2qr 3000 --append "?myCustomAppend"
   port2qr 5173 -- npm run dev
   port2qr --url http://127.0.0.1:8080
 
 Options:
   -p, --port <port>          Local HTTP port (alternative to the positional port)
   -u, --url <url>            Local HTTP or HTTPS origin URL
+      --append <suffix>      Append a path, query, or fragment to the public link and QR code
       --host-header <value>  Host header sent to the local server
       --no-host-header       Preserve the incoming public Host header
   -t, --timeout <seconds>    Origin and tunnel startup timeout (default: 60)
@@ -85,6 +90,23 @@ function parseHostHeader(value) {
   return value
 }
 
+function parseUrlSuffix(value) {
+  if (!/^[/?#]/.test(value) || /[\u0000-\u0020\u007f]/.test(value)) {
+    throw new Error('--append must start with /, ?, or # and contain no unencoded spaces or control characters.')
+  }
+  const [pathname] = value.split(/[?#]/, 1)
+  const hasDotSegment = pathname.split('/').some(segment => /^\.{1,2}$/.test(segment.replace(/%2e/gi, '.')))
+  if (pathname.includes('\\') || hasDotSegment) {
+    throw new Error('The --append path must not contain backslashes or dot segments (. or ..).')
+  }
+
+  const suffix = new URL(`${SUFFIX_ORIGIN}${value}`).href.slice(SUFFIX_ORIGIN.length)
+  if (suffix.length > MAX_URL_SUFFIX_LENGTH) {
+    throw new Error(`--append must be at most ${MAX_URL_SUFFIX_LENGTH} characters after URL encoding to fit the terminal QR code.`)
+  }
+  return suffix
+}
+
 export function parseArgs(argv) {
   const separator = argv.indexOf('--')
   const optionArgs = separator === -1 ? argv : argv.slice(0, separator)
@@ -93,6 +115,7 @@ export function parseArgs(argv) {
 
   let port
   let origin
+  let urlSuffix
   let hostHeader
   let noHostHeader = false
   let timeoutMs = 60_000
@@ -108,6 +131,9 @@ export function parseArgs(argv) {
       index += 1
     } else if (argument === '-u' || argument === '--url') {
       origin = parseOrigin(valueAfter(optionArgs, index, argument))
+      index += 1
+    } else if (argument === '--append') {
+      urlSuffix = parseUrlSuffix(valueAfter(optionArgs, index, argument))
       index += 1
     } else if (argument === '--host-header') {
       hostHeader = parseHostHeader(valueAfter(optionArgs, index, argument))
@@ -143,5 +169,6 @@ export function parseArgs(argv) {
     hostHeader: noHostHeader ? null : hostHeader,
     origin,
     timeoutMs,
+    urlSuffix,
   }
 }

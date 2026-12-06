@@ -5,6 +5,12 @@ import {HELP, parseArgs} from '../src/options.mjs'
 
 const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8')
 
+function commandArgs(command) {
+  return [...command.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)]
+    .slice(1)
+    .map(([, doubleQuoted, singleQuoted, bare]) => doubleQuoted ?? singleQuoted ?? bare)
+}
+
 // Returns the arguments of every `port2qr ...` command in the README's bash blocks, with an
 // optional leading VAR=value environment assignment removed.
 function readmeExamples() {
@@ -12,7 +18,7 @@ function readmeExamples() {
   for (const [, block] of readme.matchAll(/```bash\n([\s\S]*?)```/g)) {
     for (const line of block.split('\n')) {
       const command = line.replace(/^(?:[A-Z_]+=\S+\s+)+/, '').trim()
-      if (command.startsWith('port2qr ')) examples.push(command.split(/\s+/).slice(1))
+      if (command.startsWith('port2qr ')) examples.push(commandArgs(command))
     }
   }
   return examples
@@ -23,7 +29,7 @@ function helpExamples() {
   return section.split('\n')
     .map(line => line.trim())
     .filter(line => line.startsWith('port2qr '))
-    .map(line => line.split(/\s+/).slice(1))
+    .map(commandArgs)
 }
 
 test('every README and help example is a valid command line', () => {
@@ -46,6 +52,7 @@ test('the README shows every supported CLI form', () => {
   shows('--url', ({args}) => args.includes('--url'))
   shows('--url with an owned command', ({args, options}) => args.includes('--url') && options.command?.length)
   shows('an HTTPS origin', ({options}) => options.origin?.protocol === 'https:')
+  shows('--append', ({options}) => options.urlSuffix === '/?myCustomAppend')
   shows('--host-header', ({args}) => args.includes('--host-header'))
   shows('--no-host-header', ({options}) => options.hostHeader === null)
   shows('--timeout', ({args}) => args.includes('--timeout'))

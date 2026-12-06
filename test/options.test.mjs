@@ -27,6 +27,42 @@ test('can preserve the public Host header explicitly', () => {
   assert.equal(options.hostHeader, null)
 })
 
+test('accepts a path, query, or fragment to append to the public URL', () => {
+  const examples = [
+    ['/dashboard?mode=demo#overview', '/dashboard?mode=demo#overview'],
+    ['/?myCustomAppend', '/?myCustomAppend'],
+    ['?myCustomAppend', '/?myCustomAppend'],
+    ['#overview', '/#overview'],
+    ['/café?q=../docs', '/caf%C3%A9?q=../docs'],
+  ]
+  for (const [input, suffix] of examples) {
+    const options = parseArgs(['3000', '--append', input])
+    assert.equal(options.urlSuffix, suffix)
+    assert.equal(options.origin.href, 'http://127.0.0.1:3000/')
+  }
+})
+
+test('rejects missing or invalid public URL suffixes', () => {
+  assert.throws(() => parseArgs(['3000', '--append']), /--append requires a value/)
+  assert.throws(() => parseArgs(['3000', '--append', 'https://example.com']), /--append must start with/)
+  assert.throws(() => parseArgs(['3000', '--append', '/a b']), /unencoded spaces/)
+  assert.throws(() => parseArgs(['3000', '--append', '/\n']), /control characters/)
+})
+
+test('rejects paths the URL parser would reroute', () => {
+  for (const suffix of ['/docs/./guide', '/docs/../admin', '/docs/.%2E/admin', '/docs/%2e%2e', '/docs\\guide']) {
+    assert.throws(() => parseArgs(['3000', '--append', suffix]), /backslashes or dot segments/)
+  }
+})
+
+test('limits the encoded suffix, including its leading slash, to 400 characters', () => {
+  const longestSuffix = `/?${'a'.repeat(398)}`
+  assert.equal(parseArgs(['3000', '--append', longestSuffix.slice(1)]).urlSuffix, longestSuffix)
+  for (const suffix of [`${longestSuffix.slice(1)}a`, `/${'é'.repeat(67)}`]) {
+    assert.throws(() => parseArgs(['3000', '--append', suffix]), /at most 400 characters after URL encoding/)
+  }
+})
+
 test('rejects credential-bearing origin URLs', () => {
   assert.throws(
     () => parseArgs(['--url', 'http://user:redacted@localhost:8080']),

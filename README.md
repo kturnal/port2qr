@@ -40,7 +40,7 @@ the installation with `cloudflared --version`.
 
 ## Install
 
-Until v1.0.0 is published to npm, install from GitHub:
+Install from GitHub while the npm package is pending.
 
 ```bash
 npm install --global github:kturnal/port2qr
@@ -97,6 +97,22 @@ to tunnel the existing one.
 command again when the tunnel stops. On Windows, `npm` and `npx` run through their JavaScript entry
 points because Windows cannot start their `.cmd` shims without a shell; run other `.cmd` or `.bat`
 tools through `npm run` or their `node` entry point.
+
+### Open a specific page from the QR code
+
+Use `--append` to add a suffix to the printed public URL and its QR code.
+
+```bash
+port2qr 3000 --append "?myCustomAppend"
+port2qr 3000 --append "/dashboard?mode=demo#overview"
+```
+
+The first command produces a URL like `https://example.trycloudflare.com/?myCustomAppend`.
+Quote the suffix because shells treat characters such as `?`, `#`, and `&` specially.
+
+Start the suffix with `/`, `?`, or `#` and encode spaces as `%20`. The resulting suffix may be up
+to 400 characters after URL encoding, including the leading `/`. The path must use forward slashes
+and omit dot segments such as `.` and `..`.
 
 ### Choose the origin and Host header
 
