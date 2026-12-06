@@ -40,7 +40,7 @@ the installation with `cloudflared --version`.
 
 ## Install
 
-Until v1.0.0 is published to npm, install from GitHub:
+Install from GitHub while the npm package is pending.
 
 ```bash
 npm install --global github:kturnal/port2qr
@@ -108,7 +108,11 @@ port2qr 3000 --append "/dashboard?mode=demo#overview"
 ```
 
 The first command produces a URL like `https://example.trycloudflare.com/?myCustomAppend`.
-The suffix must begin with `/`, `?`, or `#`. Encode spaces as `%20`.
+Quote the suffix because shells treat characters such as `?`, `#`, and `&` specially.
+
+Start the suffix with `/`, `?`, or `#` and encode spaces as `%20`. The resulting suffix may be up
+to 400 characters after URL encoding, including the leading `/`. The path must use forward slashes
+and omit dot segments such as `.` and `..`.
 
 ### Choose the origin and Host header
 

@@ -52,7 +52,7 @@ test('the README shows every supported CLI form', () => {
   shows('--url', ({args}) => args.includes('--url'))
   shows('--url with an owned command', ({args, options}) => args.includes('--url') && options.command?.length)
   shows('an HTTPS origin', ({options}) => options.origin?.protocol === 'https:')
-  shows('--append', ({options}) => options.urlSuffix === '?myCustomAppend')
+  shows('--append', ({options}) => options.urlSuffix === '/?myCustomAppend')
   shows('--host-header', ({args}) => args.includes('--host-header'))
   shows('--no-host-header', ({options}) => options.hostHeader === null)
   shows('--timeout', ({args}) => args.includes('--timeout'))

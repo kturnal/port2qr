@@ -86,11 +86,19 @@ test('appends a query to the printed tunnel URL and QR code', {timeout: 15_000},
   run.signal('SIGTERM')
   assertExit(await run.waitForExit(), 0)
 
-  qrcode.generate(shareUrl, {small: true}, qr => {
-    assert.ok(run.stdout.includes(`\n${shareUrl}\n\n${qr}\n`))
-  })
+  const qr = await new Promise(resolve => qrcode.generate(shareUrl, {small: true}, resolve))
+  assert.ok(run.stdout.includes(`\n${shareUrl}\n\n${qr}\n`))
   const tunnelArgs = await harness.readStateJson('tunnel-args.json')
   assert.equal(tunnelArgs[2], `http://127.0.0.1:${port}/`)
+})
+
+test('rejects an oversized suffix before checking for cloudflared', {timeout: 15_000}, async t => {
+  const harness = await createCliHarness(t, {fakeCloudflared: false})
+  const run = harness.start(['43210', '--append', `/${'a'.repeat(3_000)}`], {PATH: harness.binDir})
+
+  assertExit(await run.waitForExit(), 1)
+  assert.match(run.stderr, /--append must be at most 400 characters after URL encoding/)
+  assert.equal(run.stdout, '')
 })
 
 test('starts an owned origin and passes command arguments without a shell', {timeout: 15_000}, async t => {

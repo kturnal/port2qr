@@ -3,6 +3,9 @@ import {isIP} from 'node:net'
 const MIN_PORT = 1
 const MAX_PORT = 65_535
 const MAX_TIMEOUT_SECONDS = 600
+// This keeps the compact QR within 80 terminal columns even with a 63-character tunnel hostname label.
+const MAX_URL_SUFFIX_LENGTH = 400
+const SUFFIX_ORIGIN = 'https://example.invalid'
 
 export const HELP = `port2qr — expose a local web server through a temporary HTTPS URL
 
@@ -91,7 +94,17 @@ function parseUrlSuffix(value) {
   if (!/^[/?#]/.test(value) || /[\u0000-\u0020\u007f]/.test(value)) {
     throw new Error('--append must start with /, ?, or # and contain no unencoded spaces or control characters.')
   }
-  return value
+  const [pathname] = value.split(/[?#]/, 1)
+  const hasDotSegment = pathname.split('/').some(segment => /^\.{1,2}$/.test(segment.replace(/%2e/gi, '.')))
+  if (pathname.includes('\\') || hasDotSegment) {
+    throw new Error('The --append path must not contain backslashes or dot segments (. or ..).')
+  }
+
+  const suffix = new URL(`${SUFFIX_ORIGIN}${value}`).href.slice(SUFFIX_ORIGIN.length)
+  if (suffix.length > MAX_URL_SUFFIX_LENGTH) {
+    throw new Error(`--append must be at most ${MAX_URL_SUFFIX_LENGTH} characters after URL encoding to fit the terminal QR code.`)
+  }
+  return suffix
 }
 
 export function parseArgs(argv) {
