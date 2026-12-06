@@ -222,7 +222,8 @@ async function run(options) {
 
     tunnelProcess = startTunnel(options.origin, options.hostHeader)
     const url = await raceWithStop(waitForTunnelUrl(tunnelProcess, options.timeoutMs))
-    renderQr(url)
+    const shareUrl = options.urlSuffix ? new URL(`${url}${options.urlSuffix}`).href : url
+    renderQr(shareUrl)
 
     await Promise.race([stopRequested, unexpectedExit])
   } catch (error) {

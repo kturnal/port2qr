@@ -98,6 +98,18 @@ command again when the tunnel stops. On Windows, `npm` and `npx` run through the
 points because Windows cannot start their `.cmd` shims without a shell; run other `.cmd` or `.bat`
 tools through `npm run` or their `node` entry point.
 
+### Open a specific page from the QR code
+
+Use `--append` to add a suffix to the printed public URL and its QR code.
+
+```bash
+port2qr 3000 --append "?myCustomAppend"
+port2qr 3000 --append "/dashboard?mode=demo#overview"
+```
+
+The first command produces a URL like `https://example.trycloudflare.com/?myCustomAppend`.
+The suffix must begin with `/`, `?`, or `#`. Encode spaces as `%20`.
+
 ### Choose the origin and Host header
 
 ```bash
