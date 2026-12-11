@@ -1,5 +1,5 @@
 const {spawn} = require('node:child_process')
-const {mkdirSync, writeFileSync} = require('node:fs')
+const {existsSync, mkdirSync, writeFileSync, writeSync} = require('node:fs')
 const path = require('node:path')
 const process = require('node:process')
 
@@ -48,13 +48,21 @@ if (mode === 'url' || mode === 'exit') {
   const url = process.env.PORT2QR_FAKE_TUNNEL_URL ??
     'https://deterministic-test.trycloudflare.com'
   setTimeout(() => {
-    process.stderr.write(`INF Your quick Tunnel has been created! ${url}\n`)
     if (mode === 'exit') {
-      const exitDelayMs = Number(process.env.PORT2QR_FAKE_TUNNEL_EXIT_DELAY_MS ?? 250)
-      setTimeout(() => {
+      const helper = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+        stdio: ['ignore', 'inherit', 'inherit'],
+      })
+      writeFileSync(path.join(stateDir, 'tunnel-child.pid'), `${helper.pid}\n`)
+      process.stderr.write(`INF early tunnel output\n${'x'.repeat(12_000)}\n`)
+      const exitMarker = path.join(stateDir, 'tunnel-exit')
+      setInterval(() => {
+        if (!existsSync(exitMarker)) return
+        writeSync(1, 'INF simulated late cloudflared stdout\n')
+        writeSync(2, `${'y'.repeat(6_000)}\nERR simulated late cloudflared failure\n`)
         process.exit(Number(process.env.PORT2QR_FAKE_TUNNEL_EXIT_CODE ?? 18))
-      }, exitDelayMs)
+      }, 20)
     }
+    process.stderr.write(`INF Your quick Tunnel has been created! ${url}\n`)
   }, delayMs)
 } else if (mode === 'fail') {
   setTimeout(() => {
