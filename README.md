@@ -7,15 +7,58 @@ can scan on a phone.
 Local server → cloudflared → temporary HTTPS URL → terminal QR code → phone
 ```
 
-> [!WARNING]
-> The generated URL is **public and unauthenticated**. Anyone who has it can reach your local
-> service while `port2qr` is running. Never expose admin interfaces, databases, development tools
-> that hold secrets, or real customer data. See [Security](#security).
+## Quick Start
+
+1. In a terminal, check for Node.js 22 or newer, npm, Git, and `cloudflared`.
+   See [Requirements](#requirements) for supported Node.js versions and installation help.
+
+   ```bash
+   node --version
+   npm --version
+   git --version
+   cloudflared --version
+   ```
+
+2. Install `port2qr` from GitHub while the npm package is pending. With npm 11 or earlier, use
+   this command.
+
+   ```bash
+   npm install --global github:kturnal/port2qr
+   ```
+
+   With npm 12, allow Git dependencies for this install command. See
+   [npm's `allow-git` documentation](https://docs.npmjs.com/cli/v12/commands/npm-install/#allow-git).
+
+   ```bash
+   npm install --global --allow-git=all github:kturnal/port2qr
+   ```
+
+   Check the installation.
+
+   ```bash
+   port2qr --version
+   ```
+
+3. With port 3000 free, start a demo server on `127.0.0.1` and share it in one command. The demo
+   uses Node's built-in HTTP module and serves a fixed line of text.
+
+   > **Warning.** The generated URL is **public and unauthenticated**. Anyone with the link can
+   > reach the server while the tunnel runs. Share only content you would publish. See
+   > [Security](#security).
+
+   ```bash
+   port2qr 3000 -- node -e "require('node:http').createServer((req, res) => res.end('Hello from port2qr.')).listen(3000, '127.0.0.1')"
+   ```
+
+4. Open your phone's camera, point it at the terminal QR code, and tap the link. The page should
+   show `Hello from port2qr.` Press Ctrl+C in the terminal to stop both the tunnel and the demo
+   server.
 
 ## Requirements
 
 - **Node.js 22, 24, or 26.** Runtime support follows the maintained Node.js LTS lines: each release
   line is supported until it reaches upstream end-of-life. Node.js 22 or newer is required.
+- **npm and Git** for installation from GitHub. Standard Node.js installers include npm.
 - **A desktop operating system:** macOS, Windows, or Linux. CI exercises the full process lifecycle
   on the current GitHub-hosted macOS, Windows, and Ubuntu runners.
 - **[`cloudflared`](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/downloads/)**
@@ -38,34 +81,15 @@ winget install --id Cloudflare.cloudflared    # Windows
 On Linux, use Cloudflare's package repository or a release binary from the downloads page. Check
 the installation with `cloudflared --version`.
 
-## Install
+### Install from a local checkout
 
-Install from GitHub while the npm package is pending.
-
-```bash
-npm install --global github:kturnal/port2qr
-```
-
-Once [`port2qr`](https://www.npmjs.com/package/port2qr) is available on npm, install the released
-package instead:
-
-```bash
-npm install --global port2qr
-```
-
-Or clone the repository and link the command locally:
+Clone the repository and link the command locally.
 
 ```bash
 git clone https://github.com/kturnal/port2qr.git
 cd port2qr
 npm install
 npm link
-```
-
-Check the installation:
-
-```bash
-port2qr --version
 ```
 
 ## Use
@@ -119,6 +143,24 @@ command again when the tunnel stops. On Windows, `npm` and `npx` run through the
 points because Windows cannot start their `.cmd` shims without a shell; run other `.cmd` or `.bat`
 tools through `npm run` or their `node` entry point.
 
+## Options
+
+Provide one origin using `<port>`, `--port`, or `--url`.
+
+| Argument | Short form | Behavior and default |
+| --- | --- | --- |
+| `<port>` or `--port <port>` | `-p` | Use `http://127.0.0.1:<port>` as the origin. Choose a port from 1 through 65535. |
+| `--url <url>` | `-u` | Use a loopback HTTP or HTTPS origin. See [origin examples](#choose-the-origin-host-header-and-timeout). |
+| `--host-header <value>` | | Set the Host header for local probes and tunneled requests. Defaults to the origin's host. |
+| `--no-host-header` | | Preserve the public Host header on tunneled requests. Local probes use the origin's host. |
+| `--timeout <seconds>` | `-t` | Allow 1–600 seconds per startup phase. Defaults to 60 seconds. |
+| `--ready-path <path>` | | Send the local readiness `GET` to this path. Defaults to `/`. |
+| `--append <suffix>` | | Add a path, query, or fragment to the public URL and QR destination. Defaults to no suffix. |
+| `--url-only` | | Print only the public URL to stdout. The default output includes the URL and QR code. |
+| `-- <command> [args...]` | | Start a command and stop it when the tunnel stops. By default, `port2qr` uses an existing server. |
+| `--help` | `-h` | Show help and exit. |
+| `--version` | `-v` | Show the version and exit. |
+
 ### Choose the readiness path
 
 `port2qr` sends a `GET` to `/` by default. If `/` returns `503` while `/healthz` returns `200`,
@@ -133,7 +175,12 @@ With a local command, `port2qr` uses this path both to check for an existing ser
 and to wait for the server to become ready. HTTP responses from 200 through 499 count as ready.
 Use a path starting with a single `/`, encode spaces as `%20`, and omit backslashes, dot segments,
 queries, and fragments. The tunnel still routes to the configured origin, and `--append` controls
-the public link and QR code separately.
+the public link and QR code separately. This command probes `/healthz` and prints only the public
+`/dashboard` URL to stdout.
+
+```bash
+port2qr 3000 --ready-path /healthz --url-only --append /dashboard
+```
 
 ### Open a specific page from the QR code
 
@@ -151,7 +198,7 @@ Start the suffix with `/`, `?`, or `#` and encode spaces as `%20`. The resulting
 to 400 characters after URL encoding, including the leading `/`. The path must use forward slashes
 and omit dot segments such as `.` and `..`.
 
-### Choose the origin and Host header
+### Choose the origin, Host header, and timeout
 
 ```bash
 port2qr --url http://127.0.0.1:8080
@@ -166,14 +213,11 @@ port2qr 3000 --timeout 120
   contain credentials, a path, a query string, or a fragment.
 - **Host header.** By default, local probes and tunneled requests use the origin's host (for
   example `127.0.0.1:8080`). Use `--host-header <value>` to send a different value for both.
-  Internationalized hostnames are converted to their ASCII form. With `--no-host-header`, tunneled
-  requests keep the public `*.trycloudflare.com` host and local probes use the origin's host because
-  the public hostname is assigned after the origin is ready.
+  Internationalized hostnames are converted to their ASCII form. To preserve the public
+  `*.trycloudflare.com` host on tunneled requests, choose `--no-host-header` and omit `--host-header`.
 - **Timeout.** `--timeout` (1–600 seconds, default 60) applies separately to the `cloudflared`
   version check, the origin startup phase, and the wait for a tunnel URL. When launching a local
   command, the check for an already responding origin uses part of the origin phase's timeout.
-
-Run `port2qr --help` for the full option list.
 
 ### Local HTTPS origins
 
@@ -263,6 +307,9 @@ run `port2qr`, then move it back.
   `--host-header`.
 - **The phone shows a Cloudflare error page.** The tunnel is up but the origin is not answering;
   check the server's own output.
+- **Server-Sent Events (SSE) fail or requests receive HTTP `429`.** Quick Tunnels lack SSE support
+  and allow up to 200 in-flight requests. See
+  [Cloudflare's Quick Tunnel limits](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/#limitations).
 
 ## Contributing
 
