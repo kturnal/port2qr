@@ -27,9 +27,9 @@ async function close(server) {
   await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
 }
 
-async function createExistingOrigin(t) {
-  const server = http.createServer((_request, response) => {
-    response.writeHead(204)
+async function createExistingOrigin(t, expectedHost) {
+  const server = http.createServer((request, response) => {
+    response.writeHead(expectedHost && request.headers.host !== expectedHost ? 503 : 204)
     response.end()
   })
   const port = await listen(server)
@@ -74,6 +74,48 @@ test('uses an existing origin without treating it as an owned process', {timeout
   await harness.assertProcessStopped('tunnel.pid')
   assert.equal(await originResponds(origin.port), true, 'the unowned origin should still be running')
   assert.equal(await harness.stateExists('origin.pid'), false)
+})
+
+test('uses the same internationalized Host for the readiness probe and tunnel', {timeout: 15_000}, async t => {
+  const harness = await createCliHarness(t)
+  const host = 'xn--r8jz45g.example.test:8443'
+  const {port} = await createExistingOrigin(t, host)
+  const run = harness.start([String(port), '--host-header', '例え.example.test:8443', '--timeout', '2'])
+
+  await run.waitForOutput(TEST_TUNNEL_URL)
+  run.signal('SIGTERM')
+  assertExit(await run.waitForExit(), 0)
+
+  assert.deepEqual(await harness.readStateJson('tunnel-args.json'), [
+    'tunnel',
+    '--url',
+    `http://127.0.0.1:${port}/`,
+    '--http-host-header',
+    host,
+    '--no-autoupdate',
+  ])
+  await harness.assertProcessStopped('tunnel.pid')
+})
+
+test('checks for an existing host-sensitive origin before starting a command', {timeout: 15_000}, async t => {
+  const harness = await createCliHarness(t)
+  const host = 'preview.example.test'
+  const {port} = await createExistingOrigin(t, host)
+  const run = harness.start([
+    String(port),
+    '--host-header',
+    host,
+    '--timeout',
+    '2',
+    '--',
+    process.execPath,
+    originFixturePath,
+  ], {PORT2QR_ORIGIN_PORT: String(port)})
+
+  assertExit(await run.waitForExit(), 1)
+  assert.match(run.stderr, /The origin is already responding .* omit the command after -- to tunnel it/)
+  assert.equal(await harness.stateExists('origin.pid'), false)
+  assert.equal(await harness.stateExists('tunnel.pid'), false)
 })
 
 test('appends a query to the printed tunnel URL and QR code', {timeout: 15_000}, async t => {
