@@ -27,14 +27,18 @@ async function close(server) {
   await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
 }
 
-async function createExistingOrigin(t, expectedHost) {
+async function createExistingOrigin(t, {expectedHost, expectedPath} = {}) {
+  const requests = []
   const server = http.createServer((request, response) => {
-    response.writeHead(expectedHost && request.headers.host !== expectedHost ? 503 : 204)
+    requests.push(request.url)
+    const validHost = !expectedHost || request.headers.host === expectedHost
+    const validPath = !expectedPath || request.url === expectedPath
+    response.writeHead(validHost && validPath ? 204 : 503)
     response.end()
   })
   const port = await listen(server)
   t.after(() => close(server))
-  return {port, server}
+  return {port, server, requests}
 }
 
 async function createStallingOrigin(t, {priorResponses = 0, sendHeaders = false} = {}) {
@@ -88,7 +92,7 @@ function assertExit(result, code) {
 
 test('uses an existing origin without treating it as an owned process', {timeout: 15_000}, async t => {
   const harness = await createCliHarness(t)
-  const origin = await createExistingOrigin(t)
+  const origin = await createExistingOrigin(t, {expectedPath: '/'})
   const run = harness.start([String(origin.port), '--timeout', '2'])
 
   await run.waitForOutput(`\n${TEST_TUNNEL_URL}\n`)
@@ -98,6 +102,7 @@ test('uses an existing origin without treating it as an owned process', {timeout
   assert.match(run.stdout, /Scan the QR code on your phone/)
   assert.match(run.stdout, /Stopping port2qr/)
   assert.equal(run.stderr, '')
+  assert.deepEqual(origin.requests, ['/'])
   await harness.assertProcessStopped('tunnel.pid')
   assert.equal(await originResponds(origin.port), true, 'the unowned origin should still be running')
   assert.equal(await harness.stateExists('origin.pid'), false)
@@ -106,7 +111,7 @@ test('uses an existing origin without treating it as an owned process', {timeout
 test('uses the same internationalized Host for the readiness probe and tunnel', {timeout: 15_000}, async t => {
   const harness = await createCliHarness(t)
   const host = 'xn--r8jz45g.example.test:8443'
-  const {port} = await createExistingOrigin(t, host)
+  const {port} = await createExistingOrigin(t, {expectedHost: host})
   const run = harness.start([String(port), '--host-header', '例え.example.test:8443', '--timeout', '2'])
 
   await run.waitForOutput(TEST_TUNNEL_URL)
@@ -124,14 +129,16 @@ test('uses the same internationalized Host for the readiness probe and tunnel', 
   await harness.assertProcessStopped('tunnel.pid')
 })
 
-test('checks for an existing host-sensitive origin before starting a command', {timeout: 15_000}, async t => {
+test('checks the selected readiness path and Host before starting a command', {timeout: 15_000}, async t => {
   const harness = await createCliHarness(t)
   const host = 'preview.example.test'
-  const {port} = await createExistingOrigin(t, host)
+  const {port, requests} = await createExistingOrigin(t, {expectedHost: host, expectedPath: '/healthz'})
   const run = harness.start([
     String(port),
     '--host-header',
     host,
+    '--ready-path',
+    '/healthz',
     '--timeout',
     '2',
     '--',
@@ -141,14 +148,27 @@ test('checks for an existing host-sensitive origin before starting a command', {
 
   assertExit(await run.waitForExit(), 1)
   assert.match(run.stderr, /The origin is already responding .* omit the command after -- to tunnel it/)
+  assert.ok(run.stderr.includes(`http://127.0.0.1:${port}/healthz`))
+  assert.deepEqual(requests, ['/healthz'])
   assert.equal(await harness.stateExists('origin.pid'), false)
   assert.equal(await harness.stateExists('tunnel.pid'), false)
 })
 
-test('appends a query to the printed tunnel URL and QR code', {timeout: 15_000}, async t => {
+test('probes an existing origin at the readiness path and applies --append to the URL and QR code', {timeout: 15_000}, async t => {
   const harness = await createCliHarness(t)
-  const {port} = await createExistingOrigin(t)
-  const run = harness.start([String(port), '--append', '?myCustomAppend'])
+  const expectedPath = '/caf%C3%A9/health%20check'
+  const {port, requests} = await createExistingOrigin(t, {expectedPath})
+  const origin = `http://127.0.0.1:${port}`
+  const defaultRun = harness.start(['--url', origin, '--timeout', '1'])
+  assertExit(await defaultRun.waitForExit(), 1)
+  assert.ok(defaultRun.stderr.includes(`The origin did not become ready at ${origin}/ within`))
+  assert.ok(requests.length > 0 && requests.every(request => request === '/'))
+  assert.equal(await harness.stateExists('tunnel.pid'), false)
+  requests.length = 0
+
+  const run = harness.start([
+    '--url', origin, '--ready-path', '/café/health%20check', '--append', '?myCustomAppend',
+  ])
   const shareUrl = `${TEST_TUNNEL_URL}/?myCustomAppend`
 
   await run.waitForOutput('Scan the QR code on your phone')
@@ -157,8 +177,10 @@ test('appends a query to the printed tunnel URL and QR code', {timeout: 15_000},
 
   const qr = await new Promise(resolve => qrcode.generate(shareUrl, {small: true}, resolve))
   assert.ok(run.stdout.includes(`\n${shareUrl}\n\n${qr}\n`))
+  assert.deepEqual(requests, [expectedPath])
   const tunnelArgs = await harness.readStateJson('tunnel-args.json')
-  assert.equal(tunnelArgs[2], `http://127.0.0.1:${port}/`)
+  assert.equal(tunnelArgs[2], `${origin}/`)
+  await harness.assertProcessStopped('tunnel.pid')
 })
 
 test('rejects an oversized suffix before checking for cloudflared', {timeout: 15_000}, async t => {
@@ -203,6 +225,29 @@ test('starts an owned origin and passes command arguments without a shell', {tim
   await Promise.all([
     harness.assertProcessStopped('origin.pid'),
     harness.assertPidStopped('origin-child.pid'),
+    harness.assertProcessStopped('tunnel.pid'),
+  ])
+})
+
+test('starts a tunnel when an owned origin answers at its readiness path', {timeout: 15_000}, async t => {
+  const harness = await createCliHarness(t)
+  const port = await getAvailablePort()
+  const run = harness.start([
+    String(port), '--ready-path', '/healthz', '--timeout', '3', '--', process.execPath, originFixturePath,
+  ], {
+    PORT2QR_ORIGIN_PORT: String(port),
+    PORT2QR_ORIGIN_READY_PATH: '/healthz',
+  })
+
+  await run.waitForOutput(`\n${TEST_TUNNEL_URL}\n`)
+  run.signal('SIGTERM')
+  assertExit(await run.waitForExit(), 0)
+
+  assert.equal(run.stderr, '')
+  const tunnelArgs = await harness.readStateJson('tunnel-args.json')
+  assert.equal(tunnelArgs[2], `http://127.0.0.1:${port}/`)
+  await Promise.all([
+    harness.assertProcessStopped('origin.pid'),
     harness.assertProcessStopped('tunnel.pid'),
   ])
 })

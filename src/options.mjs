@@ -18,6 +18,7 @@ Usage:
 Examples:
   port2qr 3000
   port2qr 3000 --append "?myCustomAppend"
+  port2qr 3000 --ready-path /healthz
   port2qr 5173 -- npm run dev
   port2qr --url http://127.0.0.1:8080
 
@@ -25,6 +26,7 @@ Options:
   -p, --port <port>          Local HTTP port (alternative to the positional port)
   -u, --url <url>            Local HTTP or HTTPS origin URL
       --append <suffix>      Append a path, query, or fragment to the public link and QR code
+      --ready-path <path>    Local readiness probe path (default: /)
       --host-header <value>  Host header sent to the local server
       --no-host-header       Preserve the incoming public Host header
   -t, --timeout <seconds>    Timeout per startup phase (default: 60)
@@ -102,13 +104,26 @@ function parseHostHeader(value) {
   return `${asciiHostname}${port}`
 }
 
+function hasDotSegment(pathname) {
+  return pathname.split('/').some(segment => /^\.{1,2}$/.test(segment.replace(/%2e/gi, '.')))
+}
+
+function parseReadyPath(value) {
+  if (!value.startsWith('/') || value.startsWith('//') || /[?#\\\u0000-\u0020\u007f-\u009f]/.test(value)) {
+    throw new Error('--ready-path must start with a single / and contain no query, fragment, backslashes, unencoded spaces, or control characters.')
+  }
+  if (hasDotSegment(value) || /%(?![\da-f]{2})/i.test(value)) {
+    throw new Error('--ready-path must not contain dot segments (. or ..) or malformed percent escapes.')
+  }
+  return value
+}
+
 function parseUrlSuffix(value) {
   if (!/^[/?#]/.test(value) || /[\u0000-\u0020\u007f]/.test(value)) {
     throw new Error('--append must start with /, ?, or # and contain no unencoded spaces or control characters.')
   }
   const [pathname] = value.split(/[?#]/, 1)
-  const hasDotSegment = pathname.split('/').some(segment => /^\.{1,2}$/.test(segment.replace(/%2e/gi, '.')))
-  if (pathname.includes('\\') || hasDotSegment) {
+  if (pathname.includes('\\') || hasDotSegment(pathname)) {
     throw new Error('The --append path must not contain backslashes or dot segments (. or ..).')
   }
 
@@ -127,6 +142,7 @@ export function parseArgs(argv) {
 
   let port
   let origin
+  let readyPath = '/'
   let urlSuffix
   let hostHeader
   let noHostHeader = false
@@ -146,6 +162,9 @@ export function parseArgs(argv) {
       index += 1
     } else if (argument === '--append') {
       urlSuffix = parseUrlSuffix(valueAfter(optionArgs, index, argument))
+      index += 1
+    } else if (argument === '--ready-path') {
+      readyPath = parseReadyPath(valueAfter(optionArgs, index, argument))
       index += 1
     } else if (argument === '--host-header') {
       hostHeader = parseHostHeader(valueAfter(optionArgs, index, argument))
@@ -180,6 +199,7 @@ export function parseArgs(argv) {
     command,
     hostHeader: noHostHeader ? null : hostHeader,
     origin,
+    readyPath,
     timeoutMs,
     urlSuffix,
   }
