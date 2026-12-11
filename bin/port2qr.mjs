@@ -150,7 +150,7 @@ function requestOrigin(origin, hostHeader, signal) {
   })
 }
 
-async function prepareOrigin({origin, readyPath, hostHeader, timeoutMs, command}) {
+async function prepareOrigin({origin, readyPath, hostHeader, timeoutMs, command, urlOnly}, log) {
   const probeUrl = new URL(origin)
   probeUrl.pathname = readyPath
   const deadline = new AbortController()
@@ -166,7 +166,7 @@ async function prepareOrigin({origin, readyPath, hostHeader, timeoutMs, command}
       if (alreadyResponding) {
         throw new Error(`The origin is already responding at ${probeUrl.href}; omit the command after -- to tunnel it.`)
       }
-      startCommand(command)
+      startCommand(command, urlOnly, log)
     }
 
     for (;;) {
@@ -183,19 +183,20 @@ async function prepareOrigin({origin, readyPath, hostHeader, timeoutMs, command}
   }
 }
 
-function startCommand(command) {
+function startCommand(command, urlOnly, log) {
   const {file, args} = resolveCommand(command)
-  console.log(`Starting local command: ${command[0]} (${command.length - 1} argument(s))`)
-  const child = spawnProcessTree(file, args, {stdio: 'inherit'})
+  log(`Starting local command: ${command[0]} (${command.length - 1} argument(s))`)
+  const stdio = urlOnly ? ['inherit', process.stderr, 'inherit'] : 'inherit'
+  const child = spawnProcessTree(file, args, {stdio})
   monitor(child, 'Local command')
 }
 
-function startTunnel(origin, hostHeader) {
+function startTunnel(origin, hostHeader, log) {
   const args = ['tunnel', '--url', origin.href]
   if (hostHeader) args.push('--http-host-header', hostHeader)
   args.push('--no-autoupdate')
 
-  console.log('Starting a temporary Cloudflare Quick Tunnel ...')
+  log('Starting a temporary Cloudflare Quick Tunnel ...')
   const child = spawnProcessTree('cloudflared', args, {stdio: ['ignore', 'pipe', 'pipe']})
   monitor(child, 'Cloudflare Tunnel')
   return child
@@ -227,7 +228,6 @@ function waitForTunnelUrl(child, timeoutMs) {
 }
 
 function renderQr(url) {
-  console.log('\nWARNING: This URL is public to anyone who has it while port2qr is running.')
   console.log(`\n${url}\n`)
   qrcode.generate(url, {small: true}, qr => process.stdout.write(`${qr}\n`))
   console.log('Scan the QR code on your phone. Press Ctrl+C to stop the tunnel and expire the URL.')
@@ -247,6 +247,7 @@ function stopChildrenSynchronously() {
 process.once('exit', stopChildrenSynchronously)
 
 async function run(options) {
+  const log = options.urlOnly ? console.error : console.log
   let failed = false
   let tunnelProcess
   let tunnelClosed
@@ -255,13 +256,16 @@ async function run(options) {
     throwIfCancelled()
     checkCloudflaredConfig()
 
-    await raceWithStop(prepareOrigin(options))
+    await raceWithStop(prepareOrigin(options, log))
     throwIfCancelled()
 
-    tunnelProcess = startTunnel(options.origin, options.hostHeader)
+    tunnelProcess = startTunnel(options.origin, options.hostHeader, log)
     tunnelClosed = new Promise(resolve => tunnelProcess.once('close', resolve))
     const url = await raceWithStop(waitForTunnelUrl(tunnelProcess, options.timeoutMs))
-    renderQr(`${url}${options.urlSuffix ?? ''}`)
+    const shareUrl = `${url}${options.urlSuffix ?? ''}`
+    log('\nWARNING: This URL is public to anyone who has it while port2qr is running.')
+    if (options.urlOnly) console.log(shareUrl)
+    else renderQr(shareUrl)
 
     await Promise.race([stopRequested, unexpectedExit])
   } catch (error) {
@@ -272,7 +276,7 @@ async function run(options) {
   } finally {
     shuttingDown = true
     originCancellation.abort(cancellationReason)
-    if (!failed) console.log('\nStopping port2qr ...')
+    if (!failed) log('\nStopping port2qr ...')
     try {
       await Promise.all(Array.from(children.keys(), stopChild))
     } finally {

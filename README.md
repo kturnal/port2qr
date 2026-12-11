@@ -81,6 +81,27 @@ port2qr --port 3000
 QR code. It never starts or stops a server it does not own: when you press Ctrl+C, only the tunnel
 stops.
 
+### Read the public URL from a script
+
+With `--url-only`, stdout contains a single newline-terminated public URL, including any `--append`
+suffix. Before the tunnel publishes a URL, stdout is empty. Progress, the public URL warning,
+errors, and output from a command started after `--` go to stderr.
+
+With a server already running on port 3000, start the tunnel in the first terminal:
+
+```bash
+port2qr 3000 --url-only > port2qr-url.txt
+```
+
+Once `port2qr-url.txt` contains the URL, use it from a second terminal in the same directory while
+the tunnel is running:
+
+```bash
+curl -- "$(cat port2qr-url.txt)"
+```
+
+When finished, press Ctrl+C in the first terminal and remove the file with `rm port2qr-url.txt`.
+
 ### Start the server and tunnel it with one command
 
 ```bash

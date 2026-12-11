@@ -12,12 +12,12 @@ function commandArgs(command) {
 }
 
 // Returns the arguments of every `port2qr ...` command in the README's bash blocks, with an
-// optional leading VAR=value environment assignment removed.
+// optional leading VAR=value environment assignment and trailing stdout redirection removed.
 function readmeExamples() {
   const examples = []
   for (const [, block] of readme.matchAll(/```bash\n([\s\S]*?)```/g)) {
     for (const line of block.split('\n')) {
-      const command = line.replace(/^(?:[A-Z_]+=\S+\s+)+/, '').trim()
+      const command = line.trim().replace(/^(?:[A-Z_]+=\S+\s+)+/, '').replace(/\s+>\s+\S+$/, '')
       if (command.startsWith('port2qr ')) examples.push(commandArgs(command))
     }
   }
@@ -53,6 +53,7 @@ test('the README shows every supported CLI form', () => {
   shows('--url with an owned command', ({args, options}) => args.includes('--url') && options.command?.length)
   shows('an HTTPS origin', ({options}) => options.origin?.protocol === 'https:')
   shows('--append', ({options}) => options.urlSuffix === '/?myCustomAppend')
+  shows('--url-only', ({options}) => options.urlOnly === true)
   shows('--host-header', ({args}) => args.includes('--host-header'))
   shows('--no-host-header', ({options}) => options.hostHeader === null)
   shows('--timeout', ({args}) => args.includes('--timeout'))

@@ -229,6 +229,48 @@ test('starts an owned origin and passes command arguments without a shell', {tim
   ])
 })
 
+test('prints only the appended URL while running and cleans up owned processes', {timeout: 15_000}, async t => {
+  const harness = await createCliHarness(t)
+  const port = await getAvailablePort()
+  const suffix = '/dashboard?mode=demo#overview'
+  const urlLine = `${TEST_TUNNEL_URL}${suffix}\n`
+  const run = harness.start([
+    String(port), '--url-only', '--append', suffix, '--timeout', '10', '--', process.execPath, originFixturePath,
+  ], {
+    PORT2QR_FAKE_TUNNEL_MODE: 'gated-url',
+    PORT2QR_ORIGIN_LOG_OUTPUT: '1',
+    PORT2QR_ORIGIN_PORT: String(port),
+    PORT2QR_ORIGIN_SPAWN_CHILD: '1',
+  })
+
+  await Promise.all([
+    run.waitForOutput('origin fixture stdout'),
+    run.waitForOutput('origin fixture stderr'),
+    run.waitForOutput('Starting a temporary Cloudflare Quick Tunnel'),
+  ])
+  assert.equal(run.stdout, '')
+  assert.match(run.stderr, /Starting local command/)
+  assert.match(run.stderr, /origin fixture stdout/)
+  assert.match(run.stderr, /origin fixture stderr/)
+
+  await writeFile(path.join(harness.stateDir, 'tunnel-publish-url'), '')
+  await run.waitForOutput(urlLine)
+  assert.equal(run.stdout, urlLine)
+  assert.equal(await originResponds(port), true)
+
+  run.signal('SIGINT')
+  assertExit(await run.waitForExit(), 0)
+  assert.equal(run.stdout, urlLine)
+  assert.match(run.stderr, /WARNING: This URL is public/)
+  assert.match(run.stderr, /Stopping port2qr/)
+  assert.doesNotMatch(run.stderr, /Scan the QR code/)
+  await Promise.all([
+    harness.assertProcessStopped('origin.pid'),
+    harness.assertPidStopped('origin-child.pid'),
+    harness.assertProcessStopped('tunnel.pid'),
+  ])
+})
+
 test('starts a tunnel when an owned origin answers at its readiness path', {timeout: 15_000}, async t => {
   const harness = await createCliHarness(t)
   const port = await getAvailablePort()
@@ -475,10 +517,10 @@ test('reports a local command that exits before the origin is ready', {timeout: 
   assert.equal(await harness.stateExists('tunnel.pid'), false)
 })
 
-test('reports a tunnel that exits before publishing a URL', {timeout: 15_000}, async t => {
+test('reports a tunnel that exits before publishing a URL with empty stdout in URL-only mode', {timeout: 15_000}, async t => {
   const harness = await createCliHarness(t)
   const origin = await createExistingOrigin(t)
-  const run = harness.start([String(origin.port), '--timeout', '2'], {
+  const run = harness.start([String(origin.port), '--url-only', '--timeout', '2'], {
     PORT2QR_FAKE_TUNNEL_EXIT_CODE: '17',
     PORT2QR_FAKE_TUNNEL_MODE: 'fail',
   })
@@ -486,6 +528,7 @@ test('reports a tunnel that exits before publishing a URL', {timeout: 15_000}, a
   const result = await run.waitForExit()
 
   assertExit(result, 1)
+  assert.equal(run.stdout, '')
   assert.match(run.stderr, /Cloudflare Tunnel exited unexpectedly \(code 17\)/)
   assert.match(run.stderr, /simulated cloudflared failure/)
   await harness.assertProcessStopped('tunnel.pid')

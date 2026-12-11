@@ -16,6 +16,11 @@ writeFileSync(
   `${JSON.stringify(process.argv.slice(2))}\n`
 )
 
+if (process.env.PORT2QR_ORIGIN_LOG_OUTPUT === '1') {
+  process.stdout.write('origin fixture stdout\n')
+  process.stderr.write('origin fixture stderr\n')
+}
+
 if (process.env.PORT2QR_ORIGIN_SPAWN_CHILD === '1') {
   const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
     stdio: 'ignore',
