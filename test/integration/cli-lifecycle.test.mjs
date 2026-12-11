@@ -37,6 +37,33 @@ async function createExistingOrigin(t, expectedHost) {
   return {port, server}
 }
 
+async function createStallingOrigin(t, {priorResponses = 0, sendHeaders = false} = {}) {
+  const started = Promise.withResolvers()
+  const closed = Promise.withResolvers()
+  let requests = 0
+  const server = http.createServer((_request, response) => {
+    if (++requests <= priorResponses) {
+      response.writeHead(503)
+      response.end()
+      return
+    }
+    response.once('close', () => closed.resolve(performance.now()))
+    if (sendHeaders) {
+      response.writeHead(200, {'Content-Type': 'text/plain'})
+      response.flushHeaders()
+      const body = setInterval(() => response.write('still sending\n'), 100)
+      response.once('close', () => clearInterval(body))
+    }
+    started.resolve(performance.now())
+  })
+  const port = await listen(server)
+  t.after(() => {
+    server.closeAllConnections()
+    return close(server)
+  })
+  return {port, started: started.promise, closed: closed.promise}
+}
+
 async function getAvailablePort() {
   const server = net.createServer()
   const port = await listen(server)
@@ -192,6 +219,54 @@ test('reports a missing cloudflared executable', {timeout: 15_000}, async t => {
   assert.equal(await harness.stateExists('tunnel.pid'), false)
 })
 
+test('times out a hanging cloudflared version check and stops its entire tree', {timeout: 15_000}, async t => {
+  const harness = await createCliHarness(t)
+  const run = harness.start(['43210', '--timeout', '1'], {PORT2QR_FAKE_PREFLIGHT_MODE: 'hang'})
+
+  assertExit(await run.waitForExit(PROMPT_EXIT_MS), 1)
+  assert.match(run.stderr, /cloudflared --version did not finish within 1 seconds/)
+  await Promise.all([
+    harness.assertProcessStopped('preflight.pid'),
+    harness.assertPidStopped('preflight-child.pid'),
+  ])
+  assert.equal(await harness.stateExists('tunnel.pid'), false)
+})
+
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
+  test(`handles ${signal} during the cloudflared version check`, {timeout: 15_000}, async t => {
+    const harness = await createCliHarness(t)
+    const run = harness.start(['43210', '--timeout', '10'], {PORT2QR_FAKE_PREFLIGHT_MODE: 'hang'})
+
+    await harness.waitForState('preflight.pid')
+    run.signal(signal)
+    assertExit(await run.waitForExit(PROMPT_EXIT_MS), 0)
+
+    assert.match(run.stdout, /Stopping port2qr/)
+    assert.equal(run.stderr, '')
+    await Promise.all([
+      harness.assertProcessStopped('preflight.pid'),
+      harness.assertPidStopped('preflight-child.pid'),
+    ])
+    assert.equal(await harness.stateExists('tunnel.pid'), false)
+  })
+}
+
+test('cleans up helpers left by a successful cloudflared version check', {timeout: 15_000}, async t => {
+  const harness = await createCliHarness(t)
+  const {port} = await createExistingOrigin(t)
+  const run = harness.start([String(port)], {PORT2QR_FAKE_PREFLIGHT_MODE: 'helper'})
+
+  await run.waitForOutput(TEST_TUNNEL_URL)
+  run.signal('SIGTERM')
+  assertExit(await run.waitForExit(), 0)
+
+  await Promise.all([
+    harness.assertProcessStopped('preflight.pid'),
+    harness.assertPidStopped('preflight-child.pid'),
+    harness.assertProcessStopped('tunnel.pid'),
+  ])
+})
+
 test('rejects a conflicting standard Cloudflare configuration file', {timeout: 15_000}, async t => {
   const harness = await createCliHarness(t)
   const configDir = path.join(harness.homeDir, '.cloudflared')
@@ -227,6 +302,89 @@ test('times out waiting for an owned origin and stops its process', {timeout: 15
   assertExit(result, 1)
   assert.match(run.stderr, new RegExp(`origin did not become ready at http://127\\.0\\.0\\.1:${port}/ within 1 seconds`))
   await harness.assertProcessStopped('origin.pid')
+  assert.equal(await harness.stateExists('tunnel.pid'), false)
+})
+
+test('bounds a probe that receives no headers by the remaining origin timeout', {timeout: 15_000}, async t => {
+  const harness = await createCliHarness(t)
+  const origin = await createStallingOrigin(t, {priorResponses: 2})
+  const run = harness.start([String(origin.port), '--timeout', '1'])
+
+  const startedAt = await origin.started
+  const [closedAt, result] = await Promise.all([origin.closed, run.waitForExit()])
+  assertExit(result, 1)
+
+  assert.ok(closedAt - startedAt < 950, 'the probe should close before its own one-second timeout')
+  assert.match(run.stderr, /The origin did not become ready/)
+  assert.equal(await harness.stateExists('tunnel.pid'), false)
+})
+
+test('counts a stalled collision probe against the origin timeout before launching a command', {timeout: 15_000}, async t => {
+  const harness = await createCliHarness(t)
+  const origin = await createStallingOrigin(t)
+  const run = harness.start([String(origin.port), '--timeout', '1', '--', process.execPath, originFixturePath], {
+    PORT2QR_ORIGIN_PORT: String(origin.port),
+  })
+
+  await origin.started
+  assertExit(await run.waitForExit(), 1)
+
+  assert.match(run.stderr, /The origin did not become ready/)
+  assert.doesNotMatch(run.stdout, /Starting local command/)
+  await origin.closed
+  assert.equal(await harness.stateExists('origin.pid'), false)
+  assert.equal(await harness.stateExists('tunnel.pid'), false)
+})
+
+test('cancels a stalled collision probe on SIGINT without launching a command', {timeout: 15_000}, async t => {
+  const harness = await createCliHarness(t)
+  const origin = await createStallingOrigin(t)
+  const run = harness.start([String(origin.port), '--timeout', '10', '--', process.execPath, originFixturePath], {
+    PORT2QR_ORIGIN_PORT: String(origin.port),
+  })
+
+  await origin.started
+  const sentAt = performance.now()
+  run.signal('SIGINT')
+  const [closedAt, result] = await Promise.all([origin.closed, run.waitForExit()])
+  assertExit(result, 0)
+
+  assert.ok(closedAt - sentAt < 900, 'the signal should close the probe before its own timeout')
+  assert.doesNotMatch(run.stdout, /Starting local command/)
+  assert.equal(run.stderr, '')
+  assert.equal(await harness.stateExists('origin.pid'), false)
+  assert.equal(await harness.stateExists('tunnel.pid'), false)
+})
+
+test('closes the readiness connection when an origin sends headers without ending its response', {timeout: 15_000}, async t => {
+  const harness = await createCliHarness(t)
+  const origin = await createStallingOrigin(t, {sendHeaders: true})
+  const run = harness.start([String(origin.port), '--timeout', '2'])
+
+  await run.waitForOutput(TEST_TUNNEL_URL)
+  await origin.closed
+  run.signal('SIGTERM')
+  assertExit(await run.waitForExit(PROMPT_EXIT_MS), 0)
+  await harness.assertProcessStopped('tunnel.pid')
+})
+
+test('retries an unsolicited HTTP upgrade until the origin startup timeout', {timeout: 15_000}, async t => {
+  const harness = await createCliHarness(t)
+  let requests = 0
+  const server = http.createServer(request => {
+    requests++
+    request.socket.write('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: test\r\n\r\n')
+  })
+  const port = await listen(server)
+  t.after(() => {
+    server.closeAllConnections()
+    return close(server)
+  })
+  const run = harness.start([String(port), '--timeout', '1'])
+
+  assertExit(await run.waitForExit(), 1)
+  assert.match(run.stderr, /The origin did not become ready/)
+  assert.ok(requests > 1)
   assert.equal(await harness.stateExists('tunnel.pid'), false)
 })
 

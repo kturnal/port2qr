@@ -132,8 +132,9 @@ port2qr 3000 --timeout 120
   Internationalized hostnames are converted to their ASCII form. With `--no-host-header`, tunneled
   requests keep the public `*.trycloudflare.com` host and local probes use the origin's host because
   the public hostname is assigned after the origin is ready.
-- **Timeout.** `--timeout` (1–600 seconds, default 60) applies separately to waiting for the origin
-  and to waiting for the tunnel URL.
+- **Timeout.** `--timeout` (1–600 seconds, default 60) applies separately to the `cloudflared`
+  version check, the origin startup phase, and the wait for a tunnel URL. When launching a local
+  command, the check for an already responding origin uses part of the origin phase's timeout.
 
 Run `port2qr --help` for the full option list.
 
@@ -161,7 +162,7 @@ working when the tunnel stops.
 | Stopped with Ctrl+C, `SIGTERM`, or `SIGHUP`                         | `0`       |
 | Invalid arguments                                                   | `1`       |
 | `cloudflared` missing, or a Cloudflare configuration file conflicts | `1`       |
-| The origin or tunnel URL does not appear within the timeout         | `1`       |
+| The version check, origin startup, or tunnel URL times out          | `1`       |
 | The owned command or `cloudflared` exits unexpectedly               | `1`       |
 
 On every path, `port2qr` stops each process it started, including their descendants (such as the

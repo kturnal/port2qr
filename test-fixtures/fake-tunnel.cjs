@@ -1,9 +1,21 @@
+const {spawn} = require('node:child_process')
 const {mkdirSync, writeFileSync} = require('node:fs')
 const path = require('node:path')
 const process = require('node:process')
 
 const args = process.argv.slice(2)
+const stateDir = process.env.PORT2QR_TEST_STATE_DIR
 if (args[0] === '--version') {
+  const mode = process.env.PORT2QR_FAKE_PREFLIGHT_MODE
+  if (mode === 'hang' || mode === 'helper') {
+    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {stdio: 'ignore'})
+    writeFileSync(path.join(stateDir, 'preflight-child.pid'), `${child.pid}\n`)
+    writeFileSync(path.join(stateDir, 'preflight.pid'), `${process.pid}\n`)
+    if (mode === 'hang') {
+      setInterval(() => {}, 1_000)
+      return
+    }
+  }
   process.stdout.write('cloudflared version test-fixture\n')
   process.exit(0)
 }
@@ -11,7 +23,6 @@ if (args[0] !== 'tunnel') {
   throw new Error(`Unexpected fake cloudflared command: ${args.join(' ')}`)
 }
 
-const stateDir = process.env.PORT2QR_TEST_STATE_DIR
 if (!stateDir) throw new Error('PORT2QR_TEST_STATE_DIR is required')
 
 mkdirSync(stateDir, {recursive: true})

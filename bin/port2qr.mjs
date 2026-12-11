@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 
-import {spawn} from 'node:child_process'
 import fs from 'node:fs'
 import http from 'node:http'
 import https from 'node:https'
@@ -8,6 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import process from 'node:process'
 import {createRequire} from 'node:module'
+import {setTimeout as delay} from 'node:timers/promises'
 import qrcode from 'qrcode-terminal'
 import {resolveCommand} from '../src/command.mjs'
 import {HELP, parseArgs} from '../src/options.mjs'
@@ -16,7 +16,8 @@ import {findQuickTunnelUrl} from '../src/tunnel-url.mjs'
 
 const require = createRequire(import.meta.url)
 const {version} = require('../package.json')
-const children = new Set()
+const children = new Map()
+const originCancellation = new AbortController()
 let shuttingDown = false
 let cancellationReason
 let recentTunnelOutput = ''
@@ -42,8 +43,6 @@ for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
   })
 }
 
-const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
-
 function throwIfCancelled() {
   if (cancellationReason) throw cancellationReason
 }
@@ -65,7 +64,7 @@ function describeExit(label, code, signal) {
 }
 
 function monitor(child, label) {
-  children.add(child)
+  children.set(child, null)
   child.once('error', error => {
     if (!shuttingDown) {
       cancellationReason ??= new Error(`${label} could not start: ${error.message}`)
@@ -80,29 +79,44 @@ function monitor(child, label) {
   })
 }
 
-async function verifyCloudflared() {
-  await new Promise((resolve, reject) => {
-    const child = spawn('cloudflared', ['--version'], {stdio: 'ignore'})
-    let settled = false
-    const finish = callback => value => {
-      if (settled) return
-      settled = true
-      callback(value)
-    }
+function stopChild(child) {
+  const pending = children.get(child)
+  if (pending) return pending
 
-    child.once('error', finish(error => {
-      if (error.code === 'ENOENT') {
-        reject(new Error('cloudflared is not installed or is not on PATH. See: https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/downloads/'))
-      } else {
-        reject(new Error(`Could not run cloudflared: ${error.message}`))
-      }
-    }))
-    child.once('exit', finish(code => {
-      if (code === 0) resolve()
-      else reject(new Error(`cloudflared --version exited with code ${code}.`))
-    }))
-  })
+  const cleanup = stopProcessTree(child)
+  children.set(child, cleanup)
+  return cleanup
+}
 
+async function verifyCloudflared(timeoutMs) {
+  const child = spawnProcessTree('cloudflared', ['--version'], {stdio: 'ignore'})
+  children.set(child, null)
+  let timeout
+  try {
+    await raceWithStop(new Promise((resolve, reject) => {
+      timeout = setTimeout(() => {
+        reject(new Error(`cloudflared --version did not finish within ${timeoutMs / 1_000} seconds.`))
+      }, timeoutMs)
+      child.once('error', error => {
+        if (error.code === 'ENOENT') {
+          reject(new Error('cloudflared is not installed or is not on PATH. See: https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/downloads/'))
+        } else {
+          reject(new Error(`Could not run cloudflared: ${error.message}`))
+        }
+      })
+      child.once('exit', (code, signal) => {
+        if (code === 0) resolve()
+        else reject(describeExit('cloudflared --version', code, signal))
+      })
+    }))
+    // Clean up any helpers left by a successful wrapper while startup continues.
+    stopChild(child).then(() => children.delete(child), () => {})
+  } finally {
+    clearTimeout(timeout)
+  }
+}
+
+function checkCloudflaredConfig() {
   const configNames = ['config.yml', 'config.yaml']
   const configDir = path.join(os.homedir(), '.cloudflared')
   const existingConfig = configNames.find(name => fs.existsSync(path.join(configDir, name)))
@@ -114,40 +128,63 @@ async function verifyCloudflared() {
   }
 }
 
-function requestOrigin(origin, hostHeader) {
+function requestOrigin(origin, hostHeader, signal) {
   return new Promise(resolve => {
     const client = origin.protocol === 'https:' ? https : http
     const request = client.get(origin, {
+      signal,
       headers: {Host: hostHeader ?? origin.host},
       // Keep TLS identity tied to the origin URL. Only localhost needs SNI.
       servername: origin.hostname === 'localhost' ? origin.hostname : '',
     }, response => {
-      response.resume()
       resolve(response.statusCode >= 200 && response.statusCode < 500)
+      response.destroy()
     })
-    request.setTimeout(1_000, () => request.destroy())
+    const timeout = setTimeout(() => request.destroy(), 1_000)
+    request.once('close', () => {
+      clearTimeout(timeout)
+      resolve(false)
+    })
     request.once('error', () => resolve(false))
   })
 }
 
-async function waitForOrigin({origin, hostHeader, timeoutMs}) {
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    throwIfCancelled()
-    if (await requestOrigin(origin, hostHeader)) return
-    throwIfCancelled()
-    await delay(250)
+async function prepareOrigin({origin, hostHeader, timeoutMs, command}) {
+  const deadline = new AbortController()
+  const signal = AbortSignal.any([deadline.signal, originCancellation.signal])
+  const timeout = setTimeout(() => {
+    deadline.abort(new Error(`The origin did not become ready at ${origin.href} within ${timeoutMs / 1_000} seconds.`))
+  }, timeoutMs)
+
+  try {
+    if (command.length > 0) {
+      const alreadyResponding = await requestOrigin(origin, hostHeader, signal)
+      signal.throwIfAborted()
+      if (alreadyResponding) {
+        throw new Error(`The origin is already responding at ${origin.href}; omit the command after -- to tunnel it.`)
+      }
+      startCommand(command)
+    }
+
+    for (;;) {
+      const ready = await requestOrigin(origin, hostHeader, signal)
+      signal.throwIfAborted()
+      if (ready) return
+      await delay(250, undefined, {signal})
+    }
+  } catch (error) {
+    signal.throwIfAborted()
+    throw error
+  } finally {
+    clearTimeout(timeout)
   }
-  throw new Error(`The origin did not become ready at ${origin.href} within ${timeoutMs / 1_000} seconds.`)
 }
 
 function startCommand(command) {
-  if (command.length === 0) return null
   const {file, args} = resolveCommand(command)
   console.log(`Starting local command: ${command[0]} (${command.length - 1} argument(s))`)
   const child = spawnProcessTree(file, args, {stdio: 'inherit'})
   monitor(child, 'Local command')
-  return child
 }
 
 function startTunnel(origin, hostHeader) {
@@ -199,7 +236,7 @@ function renderQr(url) {
 
 function stopChildrenSynchronously() {
   shuttingDown = true
-  for (const child of children) {
+  for (const child of children.keys()) {
     try {
       stopProcessTreeSync(child)
     } catch {
@@ -211,20 +248,16 @@ function stopChildrenSynchronously() {
 process.once('exit', stopChildrenSynchronously)
 
 async function run(options) {
-  let commandProcess
-  let tunnelProcess
   let failed = false
   try {
-    await verifyCloudflared()
+    await verifyCloudflared(options.timeoutMs)
+    throwIfCancelled()
+    checkCloudflaredConfig()
+
+    await raceWithStop(prepareOrigin(options))
     throwIfCancelled()
 
-    if (options.command.length > 0 && await requestOrigin(options.origin, options.hostHeader)) {
-      throw new Error(`The origin is already responding at ${options.origin.href}; omit the command after -- to tunnel it.`)
-    }
-    commandProcess = startCommand(options.command)
-    await raceWithStop(waitForOrigin(options))
-
-    tunnelProcess = startTunnel(options.origin, options.hostHeader)
+    const tunnelProcess = startTunnel(options.origin, options.hostHeader)
     const url = await raceWithStop(waitForTunnelUrl(tunnelProcess, options.timeoutMs))
     renderQr(`${url}${options.urlSuffix ?? ''}`)
 
@@ -240,8 +273,9 @@ async function run(options) {
     }
   } finally {
     shuttingDown = true
+    originCancellation.abort(cancellationReason)
     if (!failed) console.log('\nStopping port2qr ...')
-    await Promise.all([stopProcessTree(tunnelProcess), stopProcessTree(commandProcess)])
+    await Promise.all(Array.from(children.keys(), stopChild))
     process.exitCode = failed ? 1 : 0
   }
 }
