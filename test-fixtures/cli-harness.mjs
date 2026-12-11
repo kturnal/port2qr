@@ -24,6 +24,8 @@ const cliPath = path.join(packageRoot, 'bin', 'port2qr.mjs')
 const fakeTunnelPath = fileURLToPath(new URL('./fake-tunnel.cjs', import.meta.url))
 const signalRelayUrl = new URL('./signal-relay.mjs', import.meta.url).href
 const isWindows = process.platform === 'win32'
+// Windows shutdown can await the CLI's 10-second PowerShell orphan lookup.
+const defaultExitTimeoutMs = isWindows ? 12_000 : 8_000
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms))
 
@@ -96,11 +98,36 @@ async function installFakeCloudflared(binDir, cwd) {
 
 function taskkillTree(pid) {
   return new Promise(resolve => {
-    execFile('taskkill', ['/PID', String(pid), '/T', '/F'], {windowsHide: true}, () => resolve())
+    execFile('taskkill', ['/PID', String(pid), '/T', '/F'], {
+      windowsHide: true,
+      timeout: 2_000,
+      killSignal: 'SIGKILL',
+    }, () => resolve())
   })
 }
 
+function childIsRunning(child) {
+  return child.pid && child.exitCode === null && child.signalCode === null
+}
+
+async function disposeRun(run) {
+  const {child} = run
+  try {
+    if (isWindows && childIsRunning(child)) await taskkillTree(child.pid)
+    if (childIsRunning(child)) child.kill('SIGKILL')
+  } finally {
+    // A descendant can still hold the inherited pipe open after the CLI has exited.
+    child.stdout.destroy()
+    child.stderr.destroy()
+    child.channel?.unref()
+    if (child.connected) child.disconnect()
+    child.unref()
+  }
+  await run.waitForExit(1_000).catch(() => {})
+}
+
 async function forceStopProcessGroup(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 1) return
   const groupRunning = processGroupIsRunning(pid)
   if (!groupRunning && !processIsRunning(pid)) return
   if (isWindows) {
@@ -165,7 +192,7 @@ export async function createCliHarness(t, {fakeCloudflared = true} = {}) {
         if (isWindows) child.send({type: 'signal', signal})
         else child.kill(signal)
       },
-      waitForExit(timeoutMs = 8_000) {
+      waitForExit(timeoutMs = defaultExitTimeoutMs) {
         return withTimeout(
           completion,
           timeoutMs,
@@ -181,7 +208,7 @@ export async function createCliHarness(t, {fakeCloudflared = true} = {}) {
       },
     }
     runs.add(run)
-    completion.finally(() => runs.delete(run)).catch(() => {})
+    child.once('close', () => runs.delete(run))
     return run
   }
 
@@ -235,19 +262,21 @@ export async function createCliHarness(t, {fakeCloudflared = true} = {}) {
   }
 
   t.after(async () => {
-    for (const run of runs) {
-      if (run.child.exitCode === null && run.child.signalCode === null) {
-        run.child.kill('SIGKILL')
+    try {
+      await Promise.all(Array.from(runs, disposeRun))
+    } finally {
+      try {
+        for (const pidFile of [
+          'origin.pid', 'origin-child.pid', 'tunnel.pid', 'tunnel-child.pid', 'preflight.pid', 'preflight-child.pid',
+        ]) {
+          if (!await stateExists(pidFile)) continue
+          const pid = Number((await readState(pidFile)).trim())
+          await forceStopProcessGroup(pid)
+        }
+      } finally {
+        await rm(tempRoot, {recursive: true, force: true})
       }
     }
-    for (const pidFile of [
-      'origin.pid', 'origin-child.pid', 'tunnel.pid', 'tunnel-child.pid', 'preflight.pid', 'preflight-child.pid',
-    ]) {
-      if (!await stateExists(pidFile)) continue
-      const pid = Number((await readState(pidFile)).trim())
-      await forceStopProcessGroup(pid)
-    }
-    await rm(tempRoot, {recursive: true, force: true})
   })
 
   return {
