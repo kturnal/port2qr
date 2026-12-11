@@ -8,12 +8,21 @@ test('accepts a positional port and derives a safe loopback origin', () => {
   assert.equal(options.origin.href, 'http://127.0.0.1:5173/')
   assert.equal(options.hostHeader, '127.0.0.1:5173')
   assert.equal(options.readyPath, '/')
+  assert.equal(options.urlOnly, false)
   assert.deepEqual(options.command, [])
 })
 
 test('keeps command arguments after the separator without invoking a shell', () => {
-  const options = parseArgs(['3000', '--', 'npm', 'run', 'dev', '--', '--host'])
-  assert.deepEqual(options.command, ['npm', 'run', 'dev', '--', '--host'])
+  const options = parseArgs(['3000', '--', 'npm', 'run', 'dev', '--', '--url-only'])
+  assert.deepEqual(options.command, ['npm', 'run', 'dev', '--', '--url-only'])
+  assert.equal(options.urlOnly, false)
+})
+
+test('accepts --url-only without a value alongside --append and an owned command', () => {
+  const options = parseArgs(['--url-only', '3000', '--append', '?demo', '--', 'node', 'server.js'])
+  assert.equal(options.urlOnly, true)
+  assert.equal(options.urlSuffix, '/?demo')
+  assert.deepEqual(options.command, ['node', 'server.js'])
 })
 
 test('supports a custom HTTPS origin and timeout', () => {

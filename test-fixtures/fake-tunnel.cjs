@@ -43,10 +43,9 @@ for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
 
 const mode = process.env.PORT2QR_FAKE_TUNNEL_MODE ?? 'url'
 const delayMs = Number(process.env.PORT2QR_FAKE_TUNNEL_DELAY_MS ?? 25)
+const url = process.env.PORT2QR_FAKE_TUNNEL_URL ?? 'https://deterministic-test.trycloudflare.com'
 
 if (mode === 'url' || mode === 'exit') {
-  const url = process.env.PORT2QR_FAKE_TUNNEL_URL ??
-    'https://deterministic-test.trycloudflare.com'
   setTimeout(() => {
     if (mode === 'exit') {
       const helper = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
@@ -64,6 +63,13 @@ if (mode === 'url' || mode === 'exit') {
     }
     process.stderr.write(`INF Your quick Tunnel has been created! ${url}\n`)
   }, delayMs)
+} else if (mode === 'gated-url') {
+  const readyMarker = path.join(stateDir, 'tunnel-publish-url')
+  const publish = setInterval(() => {
+    if (!existsSync(readyMarker)) return
+    clearInterval(publish)
+    process.stderr.write(`INF Your quick Tunnel has been created! ${url}\n`)
+  }, 20)
 } else if (mode === 'fail') {
   setTimeout(() => {
     process.stderr.write('ERR simulated cloudflared failure\n')

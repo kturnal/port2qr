@@ -18,6 +18,7 @@ Usage:
 Examples:
   port2qr 3000
   port2qr 3000 --append "?myCustomAppend"
+  port2qr 3000 --url-only
   port2qr 3000 --ready-path /healthz
   port2qr 5173 -- npm run dev
   port2qr --url http://127.0.0.1:8080
@@ -26,6 +27,7 @@ Options:
   -p, --port <port>          Local HTTP port (alternative to the positional port)
   -u, --url <url>            Local HTTP or HTTPS origin URL
       --append <suffix>      Append a path, query, or fragment to the public link and QR code
+      --url-only             Print only the public URL to stdout, with no QR code
       --ready-path <path>    Local readiness probe path (default: /)
       --host-header <value>  Host header sent to the local server
       --no-host-header       Preserve the incoming public Host header
@@ -144,6 +146,7 @@ export function parseArgs(argv) {
   let origin
   let readyPath = '/'
   let urlSuffix
+  let urlOnly = false
   let hostHeader
   let noHostHeader = false
   let timeoutMs = 60_000
@@ -163,6 +166,8 @@ export function parseArgs(argv) {
     } else if (argument === '--append') {
       urlSuffix = parseUrlSuffix(valueAfter(optionArgs, index, argument))
       index += 1
+    } else if (argument === '--url-only') {
+      urlOnly = true
     } else if (argument === '--ready-path') {
       readyPath = parseReadyPath(valueAfter(optionArgs, index, argument))
       index += 1
@@ -201,6 +206,7 @@ export function parseArgs(argv) {
     origin,
     readyPath,
     timeoutMs,
+    urlOnly,
     urlSuffix,
   }
 }
