@@ -98,6 +98,22 @@ command again when the tunnel stops. On Windows, `npm` and `npx` run through the
 points because Windows cannot start their `.cmd` shims without a shell; run other `.cmd` or `.bat`
 tools through `npm run` or their `node` entry point.
 
+### Choose the readiness path
+
+`port2qr` sends a `GET` to `/` by default. If `/` returns `503` while `/healthz` returns `200`,
+use `--ready-path` to probe `/healthz` instead.
+
+```bash
+port2qr 3000 --ready-path /healthz
+port2qr 3000 --ready-path /healthz -- npm run dev
+```
+
+With a local command, `port2qr` uses this path both to check for an existing server before launch
+and to wait for the server to become ready. HTTP responses from 200 through 499 count as ready.
+Use a path starting with a single `/`, encode spaces as `%20`, and omit backslashes, dot segments,
+queries, and fragments. The tunnel still routes to the configured origin, and `--append` controls
+the public link and QR code separately.
+
 ### Open a specific page from the QR code
 
 Use `--append` to add a suffix to the printed public URL and its QR code.

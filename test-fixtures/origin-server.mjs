@@ -23,8 +23,9 @@ if (process.env.PORT2QR_ORIGIN_SPAWN_CHILD === '1') {
   writeFileSync(path.join(stateDir, 'origin-child.pid'), `${child.pid}\n`)
 }
 
-const server = http.createServer((_request, response) => {
-  response.writeHead(204)
+const readyPath = process.env.PORT2QR_ORIGIN_READY_PATH
+const server = http.createServer((request, response) => {
+  response.writeHead(readyPath && request.url !== readyPath ? 503 : 204)
   response.end()
 })
 

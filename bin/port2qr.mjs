@@ -150,25 +150,27 @@ function requestOrigin(origin, hostHeader, signal) {
   })
 }
 
-async function prepareOrigin({origin, hostHeader, timeoutMs, command}) {
+async function prepareOrigin({origin, readyPath, hostHeader, timeoutMs, command}) {
+  const probeUrl = new URL(origin)
+  probeUrl.pathname = readyPath
   const deadline = new AbortController()
   const signal = AbortSignal.any([deadline.signal, originCancellation.signal])
   const timeout = setTimeout(() => {
-    deadline.abort(new Error(`The origin did not become ready at ${origin.href} within ${timeoutMs / 1_000} seconds.`))
+    deadline.abort(new Error(`The origin did not become ready at ${probeUrl.href} within ${timeoutMs / 1_000} seconds.`))
   }, timeoutMs)
 
   try {
     if (command.length > 0) {
-      const alreadyResponding = await requestOrigin(origin, hostHeader, signal)
+      const alreadyResponding = await requestOrigin(probeUrl, hostHeader, signal)
       signal.throwIfAborted()
       if (alreadyResponding) {
-        throw new Error(`The origin is already responding at ${origin.href}; omit the command after -- to tunnel it.`)
+        throw new Error(`The origin is already responding at ${probeUrl.href}; omit the command after -- to tunnel it.`)
       }
       startCommand(command)
     }
 
     for (;;) {
-      const ready = await requestOrigin(origin, hostHeader, signal)
+      const ready = await requestOrigin(probeUrl, hostHeader, signal)
       signal.throwIfAborted()
       if (ready) return
       await delay(250, undefined, {signal})

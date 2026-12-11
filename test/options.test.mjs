@@ -7,6 +7,7 @@ test('accepts a positional port and derives a safe loopback origin', () => {
   assert.equal(options.action, 'run')
   assert.equal(options.origin.href, 'http://127.0.0.1:5173/')
   assert.equal(options.hostHeader, '127.0.0.1:5173')
+  assert.equal(options.readyPath, '/')
   assert.deepEqual(options.command, [])
 })
 
@@ -20,6 +21,27 @@ test('supports a custom HTTPS origin and timeout', () => {
   assert.equal(options.origin.href, 'https://localhost:8443/')
   assert.equal(options.hostHeader, 'localhost:8443')
   assert.equal(options.timeoutMs, 15_000)
+})
+
+test('accepts a local readiness path independently of the origin and public URL suffix', () => {
+  const options = parseArgs([
+    '--url', 'https://[::1]:8443', '--ready-path', '/café/status%20check%3F%23', '--append', '/dashboard',
+  ])
+  assert.equal(options.readyPath, '/café/status%20check%3F%23')
+  assert.equal(options.origin.href, 'https://[::1]:8443/')
+  assert.equal(options.hostHeader, '[::1]:8443')
+  assert.equal(options.urlSuffix, '/dashboard')
+})
+
+test('rejects missing or invalid readiness paths', () => {
+  assert.throws(() => parseArgs(['3000', '--ready-path']), /--ready-path requires a value/)
+  for (const value of [
+    'healthz', 'https://example.com/', '//example.com/healthz', '/\\example.com/healthz',
+    '/healthz?probe=1', '/healthz#status', '/health check', '/health\r\ncheck', '/\u0000healthz',
+    '/healthz\u007f', '/healthz\u0085', '/healthz%2', '/healthz/%zz', '/a/../healthz', '/a/%2E./healthz',
+  ]) {
+    assert.throws(() => parseArgs(['3000', '--ready-path', value]), /--ready-path/, JSON.stringify(value))
+  }
 })
 
 test('can preserve the public Host header explicitly', () => {
