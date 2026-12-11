@@ -27,7 +27,7 @@ Options:
       --append <suffix>      Append a path, query, or fragment to the public link and QR code
       --host-header <value>  Host header sent to the local server
       --no-host-header       Preserve the incoming public Host header
-  -t, --timeout <seconds>    Origin and tunnel startup timeout (default: 60)
+  -t, --timeout <seconds>    Timeout per startup phase (default: 60)
   -h, --help                 Show this help
   -v, --version              Show the version
 

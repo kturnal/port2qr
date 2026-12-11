@@ -82,11 +82,12 @@ async function installFakeCloudflared(binDir, cwd) {
     return
   }
 
-  // The explicit shim makes the fake independent of the CLI cwd and lets it
-  // observe both the --version probe and the complete tunnel command line.
+  // The immediate version response keeps origin/tunnel timeout cases independent of
+  // starting a second Node process. The test script handles custom version modes.
   const executablePath = path.join(binDir, 'cloudflared')
   await writeFile(executablePath, [
     '#!/bin/sh',
+    'if [ "$1" = --version ] && [ -z "$PORT2QR_FAKE_PREFLIGHT_MODE" ]; then exit 0; fi',
     'exec "$PORT2QR_TEST_NODE_PATH" "$PORT2QR_TEST_FAKE_TUNNEL_PATH" "$@"',
     '',
   ].join('\n'))
@@ -100,13 +101,15 @@ function taskkillTree(pid) {
 }
 
 async function forceStopProcessGroup(pid) {
-  if (!processGroupIsRunning(pid)) return
+  const groupRunning = processGroupIsRunning(pid)
+  if (!groupRunning && !processIsRunning(pid)) return
   if (isWindows) {
     await taskkillTree(pid)
     return
   }
   try {
-    process.kill(-pid, 'SIGKILL')
+    // Also clean up a recorded process if a regression starts it outside its own group.
+    process.kill(groupRunning ? -pid : pid, 'SIGKILL')
   } catch (error) {
     if (error.code !== 'ESRCH') throw error
   }
@@ -237,7 +240,9 @@ export async function createCliHarness(t, {fakeCloudflared = true} = {}) {
         run.child.kill('SIGKILL')
       }
     }
-    for (const pidFile of ['origin.pid', 'origin-child.pid', 'tunnel.pid']) {
+    for (const pidFile of [
+      'origin.pid', 'origin-child.pid', 'tunnel.pid', 'preflight.pid', 'preflight-child.pid',
+    ]) {
       if (!await stateExists(pidFile)) continue
       const pid = Number((await readState(pidFile)).trim())
       await forceStopProcessGroup(pid)
