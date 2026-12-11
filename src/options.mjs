@@ -1,4 +1,5 @@
 import {isIP} from 'node:net'
+import {domainToASCII} from 'node:url'
 
 const MIN_PORT = 1
 const MAX_PORT = 65_535
@@ -87,7 +88,18 @@ function parseHostHeader(value) {
   if (/[\u0000-\u0020\u007f]/.test(value)) {
     throw new Error('Host header must not contain whitespace or control characters.')
   }
-  return value
+  if (/^[\x00-\x7f]+$/.test(value)) return value
+
+  const match = /^([a-z0-9_.\u0080-\uffff-]+)(:\d+)?$/i.exec(value)
+  if (!match) throw new Error('Host header has an invalid internationalized hostname.')
+  const [, hostname, port = ''] = match
+  // A DNS suffix prevents URL parsing from interpreting numeric labels as IPv4.
+  const suffix = '.invalid'
+  const asciiHostname = domainToASCII(`${hostname}${suffix}`).slice(0, -suffix.length)
+  if (!/^[a-z0-9_-]+(?:\.[a-z0-9_-]+)*\.?$/i.test(asciiHostname)) {
+    throw new Error('Host header has an invalid internationalized hostname.')
+  }
+  return `${asciiHostname}${port}`
 }
 
 function parseUrlSuffix(value) {

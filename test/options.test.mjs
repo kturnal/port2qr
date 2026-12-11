@@ -27,6 +27,29 @@ test('can preserve the public Host header explicitly', () => {
   assert.equal(options.hostHeader, null)
 })
 
+test('normalizes internationalized Host headers while preserving their ports', () => {
+  const examples = [
+    ['bücher.example', 'xn--bcher-kva.example'],
+    ['例え.example.:08443', 'xn--r8jz45g.example.:08443'],
+    ['例え.１２３', 'xn--r8jz45g.123'],
+  ]
+  for (const [input, host] of examples) {
+    assert.equal(parseArgs(['8080', '--host-header', input]).hostHeader, host)
+  }
+})
+
+test('preserves ASCII Host values exactly', () => {
+  for (const host of ['Preview.Example:08443', '[2001:0DB8::1]:443', 'xn--bcher-kva.example']) {
+    assert.equal(parseArgs(['8080', '--host-header', host]).hostHeader, host)
+  }
+})
+
+test('rejects malformed internationalized Host headers', () => {
+  for (const host of ['bücher.example/path', '例え.example?query', '例え.example:api', '例え.example／path', 'a\u200db.example']) {
+    assert.throws(() => parseArgs(['8080', '--host-header', host]), /invalid internationalized hostname/)
+  }
+})
+
 test('accepts a path, query, or fragment to append to the public URL', () => {
   const examples = [
     ['/dashboard?mode=demo#overview', '/dashboard?mode=demo#overview'],

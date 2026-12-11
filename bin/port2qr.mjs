@@ -114,10 +114,14 @@ async function verifyCloudflared() {
   }
 }
 
-function requestOrigin(origin) {
+function requestOrigin(origin, hostHeader) {
   return new Promise(resolve => {
     const client = origin.protocol === 'https:' ? https : http
-    const request = client.get(origin, response => {
+    const request = client.get(origin, {
+      headers: {Host: hostHeader ?? origin.host},
+      // Keep TLS identity tied to the origin URL. Only localhost needs SNI.
+      servername: origin.hostname === 'localhost' ? origin.hostname : '',
+    }, response => {
       response.resume()
       resolve(response.statusCode >= 200 && response.statusCode < 500)
     })
@@ -126,11 +130,11 @@ function requestOrigin(origin) {
   })
 }
 
-async function waitForOrigin(origin, timeoutMs) {
+async function waitForOrigin({origin, hostHeader, timeoutMs}) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
     throwIfCancelled()
-    if (await requestOrigin(origin)) return
+    if (await requestOrigin(origin, hostHeader)) return
     throwIfCancelled()
     await delay(250)
   }
@@ -214,11 +218,11 @@ async function run(options) {
     await verifyCloudflared()
     throwIfCancelled()
 
-    if (options.command.length > 0 && await requestOrigin(options.origin)) {
+    if (options.command.length > 0 && await requestOrigin(options.origin, options.hostHeader)) {
       throw new Error(`The origin is already responding at ${options.origin.href}; omit the command after -- to tunnel it.`)
     }
     commandProcess = startCommand(options.command)
-    await raceWithStop(waitForOrigin(options.origin, options.timeoutMs))
+    await raceWithStop(waitForOrigin(options))
 
     tunnelProcess = startTunnel(options.origin, options.hostHeader)
     const url = await raceWithStop(waitForTunnelUrl(tunnelProcess, options.timeoutMs))

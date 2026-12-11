@@ -127,10 +127,11 @@ port2qr 3000 --timeout 120
 - **Origin.** A port means `http://127.0.0.1:<port>`. With `--url`, the origin may use `http://` or
   `https://`, but it must be a loopback address (`localhost`, `127.0.0.0/8`, or `[::1]`) and must not
   contain credentials, a path, a query string, or a fragment.
-- **Host header.** By default the local server receives the origin's own host (for example
-  `127.0.0.1:8080`), which development servers that check allowed hosts accept. Use
-  `--host-header <value>` to send a different value, or `--no-host-header` to pass through the public
-  `*.trycloudflare.com` host unchanged.
+- **Host header.** By default, local probes and tunneled requests use the origin's host (for
+  example `127.0.0.1:8080`). Use `--host-header <value>` to send a different value for both.
+  Internationalized hostnames are converted to their ASCII form. With `--no-host-header`, tunneled
+  requests keep the public `*.trycloudflare.com` host and local probes use the origin's host because
+  the public hostname is assigned after the origin is ready.
 - **Timeout.** `--timeout` (1–600 seconds, default 60) applies separately to waiting for the origin
   and to waiting for the tunnel URL.
 
