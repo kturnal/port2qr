@@ -16,6 +16,7 @@ import {findQuickTunnelUrl} from '../src/tunnel-url.mjs'
 
 const require = createRequire(import.meta.url)
 const {version} = require('../package.json')
+const TUNNEL_OUTPUT_DRAIN_MS = 250
 const children = new Map()
 const originCancellation = new AbortController()
 let shuttingDown = false
@@ -198,11 +199,6 @@ function startTunnel(origin, hostHeader) {
   return child
 }
 
-function rememberTunnelOutput(chunk) {
-  recentTunnelOutput = `${recentTunnelOutput}${chunk}`.slice(-16_000)
-  return findQuickTunnelUrl(recentTunnelOutput)
-}
-
 function waitForTunnelUrl(child, timeoutMs) {
   return new Promise((resolve, reject) => {
     let settled = false
@@ -214,16 +210,17 @@ function waitForTunnelUrl(child, timeoutMs) {
     timeout.unref()
 
     const inspect = chunk => {
+      recentTunnelOutput = `${recentTunnelOutput}${chunk}`.slice(-16_000)
       if (settled) return
-      const url = rememberTunnelOutput(chunk.toString())
+      const url = findQuickTunnelUrl(recentTunnelOutput)
       if (!url) return
       settled = true
       clearTimeout(timeout)
       resolve(url)
     }
 
-    child.stdout.on('data', inspect)
-    child.stderr.on('data', inspect)
+    child.stdout.setEncoding('utf8').on('data', inspect)
+    child.stderr.setEncoding('utf8').on('data', inspect)
   })
 }
 
@@ -249,6 +246,8 @@ process.once('exit', stopChildrenSynchronously)
 
 async function run(options) {
   let failed = false
+  let tunnelProcess
+  let tunnelClosed
   try {
     await verifyCloudflared(options.timeoutMs)
     throwIfCancelled()
@@ -257,7 +256,8 @@ async function run(options) {
     await raceWithStop(prepareOrigin(options))
     throwIfCancelled()
 
-    const tunnelProcess = startTunnel(options.origin, options.hostHeader)
+    tunnelProcess = startTunnel(options.origin, options.hostHeader)
+    tunnelClosed = new Promise(resolve => tunnelProcess.once('close', resolve))
     const url = await raceWithStop(waitForTunnelUrl(tunnelProcess, options.timeoutMs))
     renderQr(`${url}${options.urlSuffix ?? ''}`)
 
@@ -266,16 +266,26 @@ async function run(options) {
     if (!(error instanceof StopRequestedError)) {
       failed = true
       console.error(`\nport2qr: ${error.message}`)
-      if (recentTunnelOutput.trim()) {
-        console.error('\nRecent cloudflared output:')
-        console.error(recentTunnelOutput.trim())
-      }
     }
   } finally {
     shuttingDown = true
     originCancellation.abort(cancellationReason)
     if (!failed) console.log('\nStopping port2qr ...')
-    await Promise.all(Array.from(children.keys(), stopChild))
+    try {
+      await Promise.all(Array.from(children.keys(), stopChild))
+    } finally {
+      if (failed && tunnelProcess) {
+        // Start cleanup before draining logs because descendants can keep the pipes open.
+        await Promise.race([tunnelClosed, delay(TUNNEL_OUTPUT_DRAIN_MS, undefined, {ref: false})])
+        tunnelProcess.stdout.destroy()
+        tunnelProcess.stderr.destroy()
+        const output = recentTunnelOutput.trim()
+        if (output) {
+          console.error('\nRecent cloudflared output:')
+          console.error(output)
+        }
+      }
+    }
     process.exitCode = failed ? 1 : 0
   }
 }

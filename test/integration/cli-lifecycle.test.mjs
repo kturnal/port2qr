@@ -446,7 +446,7 @@ test('reports a tunnel that exits before publishing a URL', {timeout: 15_000}, a
   await harness.assertProcessStopped('tunnel.pid')
 })
 
-test('reports a tunnel that exits after publishing a URL and stops its peer group', {timeout: 15_000}, async t => {
+test('reports late diagnostics after printing the QR and stops both process trees', {timeout: 15_000}, async t => {
   const harness = await createCliHarness(t)
   const port = await getAvailablePort()
   const run = harness.start([
@@ -463,16 +463,23 @@ test('reports a tunnel that exits after publishing a URL and stops its peer grou
     PORT2QR_ORIGIN_SPAWN_CHILD: '1',
   })
 
+  await run.waitForOutput('Scan the QR code on your phone')
+  assert.equal(run.stderr, '')
+  await writeFile(path.join(harness.stateDir, 'tunnel-exit'), '')
   const result = await run.waitForExit()
 
   assertExit(result, 1)
   assert.ok(run.stdout.includes(TEST_TUNNEL_URL))
-  assert.match(run.stdout, /Scan the QR code on your phone/)
   assert.match(run.stderr, /Cloudflare Tunnel exited unexpectedly \(code 18\)/)
+  assert.ok(run.stderr.includes('Recent cloudflared output:'))
+  assert.ok(run.stderr.includes('INF simulated late cloudflared stdout'))
+  assert.ok(run.stderr.includes('ERR simulated late cloudflared failure'))
+  assert.ok(!run.stderr.includes('INF early tunnel output'))
   await Promise.all([
     harness.assertProcessStopped('origin.pid'),
     harness.assertPidStopped('origin-child.pid'),
     harness.assertProcessStopped('tunnel.pid'),
+    harness.assertPidStopped('tunnel-child.pid'),
   ])
 })
 

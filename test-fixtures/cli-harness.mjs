@@ -241,7 +241,7 @@ export async function createCliHarness(t, {fakeCloudflared = true} = {}) {
       }
     }
     for (const pidFile of [
-      'origin.pid', 'origin-child.pid', 'tunnel.pid', 'preflight.pid', 'preflight-child.pid',
+      'origin.pid', 'origin-child.pid', 'tunnel.pid', 'tunnel-child.pid', 'preflight.pid', 'preflight-child.pid',
     ]) {
       if (!await stateExists(pidFile)) continue
       const pid = Number((await readState(pidFile)).trim())
